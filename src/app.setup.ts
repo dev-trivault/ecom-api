@@ -3,9 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
+import type { RequestHandler } from 'express';
 import helmet from 'helmet';
 import { ACCESS_COOKIE } from './common/auth/cookies.js';
 import type { Env } from './config/env.js';
+
+// Vercel's compiler reads helmet's CommonJS types here and rejects a direct call. At runtime it is the same function.
+const securityHeaders = helmet as unknown as () => RequestHandler;
 
 /**
  * HTTP-level configuration shared by main.ts and the e2e tests, so tests exercise the
@@ -16,7 +20,7 @@ export function configureApp(app: NestExpressApplication) {
 
   if (config.get('TRUST_PROXY', { infer: true })) app.set('trust proxy', true);
 
-  app.use(helmet());
+  app.use(securityHeaders());
   app.use(cookieParser());
   const corsOrigins = config.get('CORS_ORIGINS', { infer: true });
   app.enableCors({ origin: corsOrigins.length ? corsOrigins : false, credentials: true });

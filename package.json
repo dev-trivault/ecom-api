@@ -36,6 +36,7 @@
     "@nestjs/throttler": "^6.7.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "@vercel/functions": "^3.10.6",
     "bcryptjs": "^3.0.3",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
@@ -65,6 +66,6 @@
     "typescript": "^6.0.2"
   },
   "engines": {
-    "node": ">=22.12"
+    "node": "22.x"
   }
 }

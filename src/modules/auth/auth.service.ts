@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { waitUntil } from '@vercel/functions';
 import bcrypt from 'bcryptjs';
 import type { Env } from '../../config/env.js';
 import { PrismaService, Tx } from '../../prisma/prisma.service.js';
@@ -199,11 +200,14 @@ export class AuthService {
       validMinutes: RESET_LINK_TTL_MINUTES,
     });
     // Not awaited: answering before the email goes out keeps the reply as quick as for an unknown email.
-    void this.mail.send(message).catch((error: unknown) => {
-      this.logger.error(
-        `Could not send the password reset email: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+    // waitUntil stops Vercel suspending the function before the send finishes.
+    waitUntil(
+      this.mail.send(message).catch((error: unknown) => {
+        this.logger.error(
+          `Could not send the password reset email: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }),
+    );
   }
 
   async resetPassword(dto: ResetPasswordDto) {

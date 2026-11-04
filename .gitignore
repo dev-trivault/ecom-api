@@ -26,6 +26,9 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# vercel
+.vercel
+
 # PM2 runtime files
 .pm2/
 *.pid

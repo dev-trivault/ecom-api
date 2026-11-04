@@ -1,7 +1,7 @@
 # ecom-api
 
 REST API for Ecom Manager, the inventory system for an online seller on Meesho, Flipkart, Amazon and Myntra.
-NestJS 12, Prisma 7, PostgreSQL 17, Swagger, JWT. Runs on a VPS with PM2. The database is Azure Database for PostgreSQL.
+NestJS 12, Prisma 7, PostgreSQL 17, Swagger, JWT. Runs as a Vercel Function. The database is Neon PostgreSQL.
 
 The web app lives in the sibling repo `ecom-web`. Architecture rules are in `../CLAUDE.md`, and hosting steps are
 in `../docs/DEPLOYMENT.md`.
