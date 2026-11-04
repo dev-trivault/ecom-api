@@ -1,0 +1,56 @@
+name: Database backup
+
+on:
+  schedule:
+    - cron: '30 20 * * *' # 02:00 in India
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: Back up the database
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - name: Check the settings
+        id: settings
+        run: |
+          if [ -z "$DATABASE_URL" ] && [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::notice::Backups are not turned on yet. Add BACKUP_DATABASE_URL and BACKUP_PASSPHRASE to this repo's secrets."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$DATABASE_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::Both BACKUP_DATABASE_URL and BACKUP_PASSPHRASE are needed."
+            exit 1
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dump, check and encrypt
+        if: steps.settings.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          name="ecom-$(TZ=Asia/Kolkata date +%F)"
+          docker run --rm -e DATABASE_URL postgres:17 sh -c 'exec pg_dump "$DATABASE_URL" -Fc' > backup.dump
+          # A dump that cannot be read, or that has no stock ledger, would be useless on the day it is needed.
+          contents="$(docker run --rm -i postgres:17 pg_restore --list < backup.dump)"
+          grep -q 'TABLE DATA public stock_movements' <<<"$contents"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 \
+            -o "$name.dump.gpg" backup.dump 3<<<"$BACKUP_PASSPHRASE"
+          rm backup.dump
+          echo "BACKUP_NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Keep the backup for 30 days
+        if: steps.settings.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.BACKUP_NAME }}
+          path: ${{ env.BACKUP_NAME }}.dump.gpg
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
