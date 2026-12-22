@@ -1,14 +1,16 @@
 // Database schema for the Ecom business platform.
 //
 // Ground rules (see /CLAUDE.md for the full list):
-// - The app serves one business with one login. Its settings are the single row in `businesses`.
+// - The app serves several firms (tenants). Each firm is a row in `businesses`, and every table that holds a
+//   firm's data has `business_id`. src/prisma/tenant.extension.ts fills it in and filters by it on every query.
+//   A login (user) belongs to one firm and only ever sees that firm's data.
 // - Postgres names are snake_case: tables plural via @@map, multi-word fields via @map.
 // - Every table has createdAt, createdById (created_by), updatedAt, updatedById (updated_by).
 //   The by-columns are stamped by src/prisma/audit.extension.ts.
 // - Stock is never edited directly. Every change is a row in `stock_movements` (the
 //   ledger), and `stock_levels` is a running total kept in sync in the same DB transaction.
-// - Posted documents (purchases, dispatches, returns) are never edited or deleted.
-//   They are cancelled, which writes reversing movements.
+// - Posted documents (purchases, dispatches, returns, expenses) are never edited or deleted.
+//   They are cancelled, which writes reversing movements for the ones that moved stock.
 
 generator client {
   provider            = "prisma-client"
@@ -51,48 +53,93 @@ enum ReturnCondition {
   MISSING // item missing from the returned parcel, not restocked
 }
 
+enum PaymentMode {
+  CASH
+  UPI
+  BANK_TRANSFER // NEFT, IMPS, RTGS, cheque
+  CARD
+  OTHER
+}
+
 // ───────────────────────── Business & Auth ─────────────────────────
 
-// The business's own details and settings. There is exactly one row, created by the seed.
+// A firm: its details and settings. One row per firm, added in the admin panel (/admin).
 model Business {
-  id                     String   @id @default(uuid(7)) @db.Uuid
+  id                     String    @id @default(uuid(7)) @db.Uuid
   name                   String
   gstin                  String?
   phone                  String?
   email                  String?
   address                String?
-  timezone               String   @default("Asia/Kolkata")
-  currency               String   @default("INR")
-  isNegativeStockAllowed Boolean  @default(false) @map("is_negative_stock_allowed")
-  createdAt              DateTime @default(now()) @map("created_at")
-  updatedAt              DateTime @updatedAt @map("updated_at")
-  createdById            String?  @map("created_by") @db.Uuid
-  updatedById            String?  @map("updated_by") @db.Uuid
+  timezone               String    @default("Asia/Kolkata")
+  currency               String    @default("INR")
+  isNegativeStockAllowed Boolean   @default(false) @map("is_negative_stock_allowed")
+  // Turned off in the admin panel: its logins are logged out and cannot log in again. Its data is kept.
+  isActive               Boolean   @default(true) @map("is_active")
+  // Set while it is in the admin panel's archive: hidden from the lists and blocked like a turned-off firm.
+  // Separate from isActive, so restoring brings it back on or off as it was.
+  archivedAt             DateTime? @map("archived_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+  createdById            String?   @map("created_by") @db.Uuid
+  updatedById            String?   @map("updated_by") @db.Uuid
+
+  users             User[]
+  categories        Category[]
+  products          Product[]
+  productImages     ProductImage[]
+  productVariants   ProductVariant[]
+  otherSkus         OtherSku[]
+  warehouses        Warehouse[]
+  stockLevels       StockLevel[]
+  stockMovements    StockMovement[]
+  documentSequences DocumentSequence[]
+  suppliers         Supplier[]
+  purchases         Purchase[]
+  purchaseItems     PurchaseItem[]
+  salesChannels     SalesChannel[]
+  dispatches        Dispatch[]
+  dispatchItems     DispatchItem[]
+  salesReturns      SalesReturn[]
+  returnItems       ReturnItem[]
+  priceItems        PriceItem[]
+  priceItemParts    PriceItemPart[]
+  settlementPrices  SettlementPrice[]
+  expenseCategories ExpenseCategory[]
+  expenses          Expense[]
 
   @@map("businesses")
 }
 
-// The login. The seed creates it; there is no sign-up.
+// A login. It belongs to one firm. Only the admin panel creates them; there is no sign-up.
 model User {
   id           String    @id @default(uuid(7)) @db.Uuid
+  businessId   String    @map("business_id") @db.Uuid
+  // Unique across all firms, because logging in by email has to find exactly one firm.
   email        String    @unique
   name         String
   phone        String?
   passwordHash String    @map("password_hash")
   isActive     Boolean   @default(true) @map("is_active")
+  // Set while it is in the admin panel's archive (see Business.archivedAt).
+  archivedAt   DateTime? @map("archived_at")
   lastLoginAt  DateTime? @map("last_login_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
   createdById  String?   @map("created_by") @db.Uuid
   updatedById  String?   @map("updated_by") @db.Uuid
 
+  business            Business             @relation(fields: [businessId], references: [id])
   sessions            Session[]
   passwordResetTokens PasswordResetToken[]
   stockMovements      StockMovement[]
   purchasesCreated    Purchase[]           @relation("PurchaseCreatedBy")
   dispatchesCreated   Dispatch[]           @relation("DispatchCreatedBy")
   returnsCreated      SalesReturn[]        @relation("ReturnCreatedBy")
+  settlementPrices    SettlementPrice[]
+  expensesCreated     Expense[]            @relation("ExpenseCreatedBy")
 
+  @@index([businessId])
   @@map("users")
 }
 
@@ -137,41 +184,130 @@ model PasswordResetToken {
   @@map("password_reset_tokens")
 }
 
+// A login to the admin panel (/admin), which adds and manages the firms and their logins. It belongs to no firm and
+// cannot open a firm's screens. Created only by `npm run db:seed` and `npm run admin:add`.
+model Admin {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  email        String    @unique
+  name         String
+  passwordHash String    @map("password_hash")
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  createdById  String?   @map("created_by") @db.Uuid
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  updatedById  String?   @map("updated_by") @db.Uuid
+
+  sessions AdminSession[]
+
+  @@map("admins")
+}
+
+// One row per device logged in to the admin panel. Only the refresh token's hash is stored.
+model AdminSession {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  adminId          String    @map("admin_id") @db.Uuid
+  refreshTokenHash String    @unique @map("refresh_token_hash")
+  userAgent        String?   @map("user_agent")
+  ipAddress        String?   @map("ip_address")
+  expiresAt        DateTime  @map("expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  lastUsedAt       DateTime  @default(now()) @map("last_used_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  createdById      String?   @map("created_by") @db.Uuid
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  updatedById      String?   @map("updated_by") @db.Uuid
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@map("admin_sessions")
+}
+
 // ─────────────────────────── Catalog ───────────────────────────
 
-// A product is what you list (e.g. "Cotton Kurta"). The thing you actually stock and
-// sell is a variant / SKU (e.g. "KURTA-RED-M"). Products without sizes or colours
-// simply have a single variant.
-model Product {
+// Groups products (Kurta, Bottomwear, Home ...). Turned off rather than deleted; its products keep it.
+model Category {
   id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
   name        String
-  description String?
-  category    String?
-  brand       String?
-  hsnCode     String?  @map("hsn_code")
-  gstRate     Decimal? @map("gst_rate") @db.Decimal(5, 2)
-  imageUrl    String?  @map("image_url")
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   createdById String?  @map("created_by") @db.Uuid
   updatedById String?  @map("updated_by") @db.Uuid
 
+  business Business  @relation(fields: [businessId], references: [id])
+  products Product[]
+
+  @@unique([businessId, name])
+  @@map("categories")
+}
+
+// A product is what you list (e.g. "Cotton Kurta"). The thing you actually stock and
+// sell is a variant / SKU (e.g. "KURTA-RED-M"). Products without sizes or colours
+// simply have a single variant.
+model Product {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  description String?
+  categoryId  String?  @map("category_id") @db.Uuid
+  // The supplier the firm usually buys this product from. Each purchase still names its own supplier.
+  supplierId  String?  @map("supplier_id") @db.Uuid
+  brand       String?
+  hsnCode     String?  @map("hsn_code")
+  gstRate     Decimal? @map("gst_rate") @db.Decimal(5, 2)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business Business         @relation(fields: [businessId], references: [id])
+  category Category?        @relation(fields: [categoryId], references: [id])
+  supplier Supplier?        @relation(fields: [supplierId], references: [id])
+  images   ProductImage[]
   variants ProductVariant[]
 
-  @@index([name])
-  @@index([category])
+  @@index([businessId, name])
+  @@index([businessId, categoryId])
+  @@index([businessId, supplierId])
   @@map("products")
+}
+
+// A photo of a product. The files live in Cloudflare R2 (a folder on disk in development); the first by sortOrder is
+// the main photo. Removing a photo deletes the row and its files, because nothing else refers to them.
+model ProductImage {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  productId   String   @map("product_id") @db.Uuid
+  url         String // up to 1600 px, made in the browser before upload
+  thumbUrl    String   @map("thumb_url") // up to 400 px, for lists
+  sizeBytes   Int      @map("size_bytes") // both files together, to watch the storage limit
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business Business @relation(fields: [businessId], references: [id])
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, sortOrder])
+  @@map("product_images")
 }
 
 model ProductVariant {
   id                String   @id @default(uuid(7)) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
   productId         String   @map("product_id") @db.Uuid
-  sku               String   @unique // stored upper-case and trimmed
+  sku               String // stored upper-case and trimmed, unique within the firm
   size              String?
   color             String?
   barcode           String?
   costPrice         Decimal  @default(0) @map("cost_price") @db.Decimal(12, 2) // last purchase price
+  // No longer entered or shown. Kept so the prices entered earlier are not lost.
   sellingPrice      Decimal  @default(0) @map("selling_price") @db.Decimal(12, 2)
   mrp               Decimal? @db.Decimal(12, 2)
   lowStockThreshold Int      @default(5) @map("low_stock_threshold")
@@ -181,23 +317,51 @@ model ProductVariant {
   createdById       String?  @map("created_by") @db.Uuid
   updatedById       String?  @map("updated_by") @db.Uuid
 
-  product       Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
-  stockLevels   StockLevel[]
-  movements     StockMovement[]
-  purchaseItems PurchaseItem[]
-  dispatchItems DispatchItem[]
-  returnItems   ReturnItem[]
+  business         Business          @relation(fields: [businessId], references: [id])
+  product          Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  otherSkus        OtherSku[]
+  stockLevels      StockLevel[]
+  movements        StockMovement[]
+  purchaseItems    PurchaseItem[]
+  dispatchItems    DispatchItem[]
+  returnItems      ReturnItem[]
+  priceItemParts   PriceItemPart[]
+  settlementPrices SettlementPrice[]
 
+  @@unique([businessId, sku])
   @@index([productId])
-  @@index([barcode])
+  @@index([businessId, barcode])
   @@map("product_variants")
+}
+
+// Another SKU code a variant is sold under, mostly combos: a combo of A and B has its own SKU, added here to both.
+// Packing or returning a code moves the stock of every variant that has it as its main SKU or here, so the same code
+// may sit on several variants. Taking a code off turns the row off; adding it again turns it back on.
+model OtherSku {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  variantId   String   @map("variant_id") @db.Uuid
+  sku         String // stored like ProductVariant.sku: upper-case and trimmed
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business Business       @relation(fields: [businessId], references: [id])
+  variant  ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, sku])
+  @@index([businessId, sku])
+  @@map("other_skus")
 }
 
 // ────────────────────────── Inventory ──────────────────────────
 
 model Warehouse {
   id          String   @id @default(uuid(7)) @db.Uuid
-  name        String   @unique
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
   address     String?
   isDefault   Boolean  @default(false) @map("is_default")
   isActive    Boolean  @default(true) @map("is_active")
@@ -206,18 +370,21 @@ model Warehouse {
   createdById String?  @map("created_by") @db.Uuid
   updatedById String?  @map("updated_by") @db.Uuid
 
+  business     Business        @relation(fields: [businessId], references: [id])
   stockLevels  StockLevel[]
   movements    StockMovement[]
   purchases    Purchase[]
   dispatches   Dispatch[]
   salesReturns SalesReturn[]
 
+  @@unique([businessId, name])
   @@map("warehouses")
 }
 
 // Current quantity of one SKU in one warehouse. Only StockService may write to this table.
 model StockLevel {
   id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
   variantId   String   @map("variant_id") @db.Uuid
   warehouseId String   @map("warehouse_id") @db.Uuid
   quantity    Int      @default(0)
@@ -226,16 +393,19 @@ model StockLevel {
   createdById String?  @map("created_by") @db.Uuid
   updatedById String?  @map("updated_by") @db.Uuid
 
+  business  Business       @relation(fields: [businessId], references: [id])
   variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
   warehouse Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
 
   @@unique([variantId, warehouseId])
+  @@index([businessId])
   @@map("stock_levels")
 }
 
 // The stock ledger. Append-only: rows are never updated or deleted.
 model StockMovement {
   id            String            @id @default(uuid(7)) @db.Uuid
+  businessId    String            @map("business_id") @db.Uuid
   variantId     String            @map("variant_id") @db.Uuid
   warehouseId   String            @map("warehouse_id") @db.Uuid
   type          StockMovementType
@@ -251,6 +421,7 @@ model StockMovement {
   updatedAt     DateTime          @updatedAt @map("updated_at")
   updatedById   String?           @map("updated_by") @db.Uuid
 
+  business    Business       @relation(fields: [businessId], references: [id])
   variant     ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
   warehouse   Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
   purchase    Purchase?      @relation(fields: [purchaseId], references: [id])
@@ -258,7 +429,7 @@ model StockMovement {
   salesReturn SalesReturn?   @relation(fields: [salesReturnId], references: [id])
   createdBy   User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
-  @@index([createdAt])
+  @@index([businessId, createdAt])
   @@index([variantId, createdAt])
   @@index([purchaseId])
   @@index([dispatchId])
@@ -266,45 +437,61 @@ model StockMovement {
   @@map("stock_movements")
 }
 
-// Counters for human-friendly document numbers (PUR-00001, PCK-00001 ...).
+// Counters for human-friendly document numbers (PUR-00001, PCK-00001 ...), one series per firm.
 model DocumentSequence {
-  key         String   @id
+  businessId  String   @map("business_id") @db.Uuid
+  key         String
   lastValue   Int      @default(0) @map("last_value")
   createdAt   DateTime @default(now()) @map("created_at")
   createdById String?  @map("created_by") @db.Uuid
   updatedAt   DateTime @updatedAt @map("updated_at")
   updatedById String?  @map("updated_by") @db.Uuid
 
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@id([businessId, key])
   @@map("document_sequences")
 }
 
 // ───────────────────────── Purchasing ─────────────────────────
 
 model Supplier {
-  id            String   @id @default(uuid(7)) @db.Uuid
-  name          String   @unique
-  contactPerson String?  @map("contact_person")
-  phone         String?
-  email         String?
-  gstin         String?
-  address       String?
-  city          String?
-  notes         String?
-  isActive      Boolean  @default(true) @map("is_active")
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
-  createdById   String?  @map("created_by") @db.Uuid
-  updatedById   String?  @map("updated_by") @db.Uuid
+  id                String   @id @default(uuid(7)) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  name              String
+  contactPerson     String?  @map("contact_person")
+  phone             String?
+  email             String?
+  gstin             String?
+  address           String?
+  city              String?
+  notes             String?
+  // Where the firm pays this supplier: one bank account and/or a UPI ID.
+  bankAccountName   String?  @map("bank_account_name")
+  bankAccountNumber String?  @map("bank_account_number")
+  bankIfsc          String?  @map("bank_ifsc")
+  bankName          String?  @map("bank_name")
+  bankBranch        String?  @map("bank_branch")
+  upiId             String?  @map("upi_id")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  createdById       String?  @map("created_by") @db.Uuid
+  updatedById       String?  @map("updated_by") @db.Uuid
 
+  business  Business   @relation(fields: [businessId], references: [id])
   purchases Purchase[]
+  products  Product[]
 
+  @@unique([businessId, name])
   @@map("suppliers")
 }
 
 // "Stock In": wholesale purchase entry.
 model Purchase {
   id            String         @id @default(uuid(7)) @db.Uuid
-  number        String         @unique
+  businessId    String         @map("business_id") @db.Uuid
+  number        String
   supplierId    String?        @map("supplier_id") @db.Uuid
   warehouseId   String         @map("warehouse_id") @db.Uuid
   invoiceNumber String?        @map("invoice_number")
@@ -321,19 +508,22 @@ model Purchase {
   updatedAt     DateTime       @updatedAt @map("updated_at")
   updatedById   String?        @map("updated_by") @db.Uuid
 
+  business  Business        @relation(fields: [businessId], references: [id])
   supplier  Supplier?       @relation(fields: [supplierId], references: [id])
   warehouse Warehouse       @relation(fields: [warehouseId], references: [id])
   createdBy User?           @relation("PurchaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   items     PurchaseItem[]
   movements StockMovement[]
 
-  @@index([purchaseDate])
+  @@unique([businessId, number])
+  @@index([businessId, purchaseDate])
   @@index([supplierId])
   @@map("purchases")
 }
 
 model PurchaseItem {
   id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
   purchaseId  String   @map("purchase_id") @db.Uuid
   variantId   String   @map("variant_id") @db.Uuid
   quantity    Int
@@ -344,21 +534,24 @@ model PurchaseItem {
   updatedAt   DateTime @updatedAt @map("updated_at")
   updatedById String?  @map("updated_by") @db.Uuid
 
+  business Business       @relation(fields: [businessId], references: [id])
   purchase Purchase       @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   variant  ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([purchaseId])
   @@index([variantId])
+  @@index([businessId])
   @@map("purchase_items")
 }
 
 // ─────────────────────────── Selling ───────────────────────────
 
-// Meesho, Flipkart, Amazon, Myntra ... stored as rows (not an enum) so the business can add its own channels.
+// Meesho, Flipkart, Amazon, Myntra ... stored as rows (not an enum) so each firm can add its own channels.
 model SalesChannel {
   id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
   name        String
-  code        String   @unique // upper-case short code, e.g. MEESHO
+  code        String // upper-case short code, e.g. MEESHO, unique within the firm
   color       String? // hex colour used for the channel badge in the UI
   sortOrder   Int      @default(0) @map("sort_order")
   isActive    Boolean  @default(true) @map("is_active")
@@ -367,16 +560,20 @@ model SalesChannel {
   createdById String?  @map("created_by") @db.Uuid
   updatedById String?  @map("updated_by") @db.Uuid
 
-  dispatches   Dispatch[]
-  salesReturns SalesReturn[]
+  business         Business          @relation(fields: [businessId], references: [id])
+  dispatches       Dispatch[]
+  salesReturns     SalesReturn[]
+  settlementPrices SettlementPrice[]
 
+  @@unique([businessId, code])
   @@map("sales_channels")
 }
 
 // "Packing" in the UI: parcels packed for marketplace orders. Stock goes out.
 model Dispatch {
   id             String         @id @default(uuid(7)) @db.Uuid
-  number         String         @unique
+  businessId     String         @map("business_id") @db.Uuid
+  number         String
   channelId      String         @map("channel_id") @db.Uuid
   warehouseId    String         @map("warehouse_id") @db.Uuid
   orderNumber    String?        @map("order_number")
@@ -393,6 +590,7 @@ model Dispatch {
   updatedAt      DateTime       @updatedAt @map("updated_at")
   updatedById    String?        @map("updated_by") @db.Uuid
 
+  business     Business        @relation(fields: [businessId], references: [id])
   channel      SalesChannel    @relation(fields: [channelId], references: [id])
   warehouse    Warehouse       @relation(fields: [warehouseId], references: [id])
   createdBy    User?           @relation("DispatchCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -400,34 +598,41 @@ model Dispatch {
   movements    StockMovement[]
   salesReturns SalesReturn[]
 
-  @@index([dispatchDate])
-  @@index([orderNumber])
+  @@unique([businessId, number])
+  @@index([businessId, dispatchDate])
+  @@index([businessId, orderNumber])
   @@index([channelId])
   @@map("dispatches")
 }
 
 model DispatchItem {
   id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
   dispatchId  String   @map("dispatch_id") @db.Uuid
   variantId   String   @map("variant_id") @db.Uuid
+  // The SKU it was entered under when that was a combo or other SKU, which may cover several lines.
+  enteredSku  String?  @map("entered_sku")
   quantity    Int
   createdAt   DateTime @default(now()) @map("created_at")
   createdById String?  @map("created_by") @db.Uuid
   updatedAt   DateTime @updatedAt @map("updated_at")
   updatedById String?  @map("updated_by") @db.Uuid
 
+  business Business       @relation(fields: [businessId], references: [id])
   dispatch Dispatch       @relation(fields: [dispatchId], references: [id], onDelete: Cascade)
   variant  ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([dispatchId])
   @@index([variantId])
+  @@index([businessId])
   @@map("dispatch_items")
 }
 
 // "Returns" in the UI. Only items in GOOD condition go back to stock.
 model SalesReturn {
   id                String         @id @default(uuid(7)) @db.Uuid
-  number            String         @unique
+  businessId        String         @map("business_id") @db.Uuid
+  number            String
   channelId         String         @map("channel_id") @db.Uuid
   warehouseId       String         @map("warehouse_id") @db.Uuid
   dispatchId        String?        @map("dispatch_id") @db.Uuid // original packing entry, when known
@@ -447,6 +652,7 @@ model SalesReturn {
   updatedAt         DateTime       @updatedAt @map("updated_at")
   updatedById       String?        @map("updated_by") @db.Uuid
 
+  business  Business        @relation(fields: [businessId], references: [id])
   channel   SalesChannel    @relation(fields: [channelId], references: [id])
   warehouse Warehouse       @relation(fields: [warehouseId], references: [id])
   dispatch  Dispatch?       @relation(fields: [dispatchId], references: [id])
@@ -454,16 +660,20 @@ model SalesReturn {
   items     ReturnItem[]
   movements StockMovement[]
 
-  @@index([returnDate])
-  @@index([orderNumber])
+  @@unique([businessId, number])
+  @@index([businessId, returnDate])
+  @@index([businessId, orderNumber])
   @@index([channelId])
   @@map("sales_returns")
 }
 
 model ReturnItem {
   id            String          @id @default(uuid(7)) @db.Uuid
+  businessId    String          @map("business_id") @db.Uuid
   salesReturnId String          @map("sales_return_id") @db.Uuid
   variantId     String          @map("variant_id") @db.Uuid
+  // See DispatchItem.enteredSku.
+  enteredSku    String?         @map("entered_sku")
   quantity      Int
   condition     ReturnCondition @default(GOOD)
   createdAt     DateTime        @default(now()) @map("created_at")
@@ -471,10 +681,142 @@ model ReturnItem {
   updatedAt     DateTime        @updatedAt @map("updated_at")
   updatedById   String?         @map("updated_by") @db.Uuid
 
+  business    Business       @relation(fields: [businessId], references: [id])
   salesReturn SalesReturn    @relation(fields: [salesReturnId], references: [id], onDelete: Cascade)
   variant     ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([salesReturnId])
   @@index([variantId])
+  @@index([businessId])
   @@map("return_items")
+}
+
+// ─────────────────────── Selling prices ───────────────────────
+
+// A product added only on the Selling prices screen, mostly a combo. It has no stock and is never offered in
+// purchases, packing or returns.
+model PriceItem {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  sku         String? // stored like ProductVariant.sku: upper-case and trimmed
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business         Business          @relation(fields: [businessId], references: [id])
+  parts            PriceItemPart[]
+  settlementPrices SettlementPrice[]
+
+  @@unique([businessId, sku])
+  @@index([businessId, name])
+  @@map("price_items")
+}
+
+// What a combo on the Selling prices screen is made of, for reference only: nothing here moves stock.
+// Taking a product off turns the row off; adding it again turns it back on.
+model PriceItemPart {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  priceItemId String   @map("price_item_id") @db.Uuid
+  variantId   String   @map("variant_id") @db.Uuid
+  quantity    Int
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business  Business       @relation(fields: [businessId], references: [id])
+  priceItem PriceItem      @relation(fields: [priceItemId], references: [id], onDelete: Cascade)
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@unique([priceItemId, variantId])
+  @@index([variantId])
+  @@index([businessId])
+  @@map("price_item_parts")
+}
+
+// What a sales channel pays the firm for one unit, after its fees. Append-only: a change adds a row, so the newest row
+// per item and channel is the current price and the rest are its history. A row without a price removes it.
+// Each row is for a SKU or for a price item, never both (a check constraint in the migration).
+model SettlementPrice {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  variantId   String?  @map("variant_id") @db.Uuid
+  priceItemId String?  @map("price_item_id") @db.Uuid
+  channelId   String   @map("channel_id") @db.Uuid
+  price       Decimal? @db.Decimal(12, 2)
+  createdAt   DateTime @default(now()) @map("created_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business  Business        @relation(fields: [businessId], references: [id])
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  priceItem PriceItem?      @relation(fields: [priceItemId], references: [id], onDelete: Restrict)
+  channel   SalesChannel    @relation(fields: [channelId], references: [id])
+  createdBy User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([variantId, channelId, createdAt])
+  @@index([priceItemId, channelId, createdAt])
+  @@index([businessId])
+  @@index([channelId])
+  @@map("settlement_prices")
+}
+
+// ─────────────────────────── Expenses ───────────────────────────
+
+// What an expense was for (Rent, Salaries, Packing material ...). A firm gets a starting list the first time it opens
+// its expense categories. Turned off rather than deleted; its expenses keep it.
+model ExpenseCategory {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  name        String
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  createdById String?  @map("created_by") @db.Uuid
+  updatedById String?  @map("updated_by") @db.Uuid
+
+  business Business  @relation(fields: [businessId], references: [id])
+  expenses Expense[]
+
+  @@unique([businessId, name])
+  @@map("expense_categories")
+}
+
+// Money spent on running the business, other than stock bought from suppliers (that is a purchase).
+// Like the other entries it is never edited or deleted: a mistake is cancelled with a reason.
+model Expense {
+  id              String         @id @default(uuid(7)) @db.Uuid
+  businessId      String         @map("business_id") @db.Uuid
+  number          String
+  categoryId      String         @map("category_id") @db.Uuid
+  expenseDate     DateTime       @map("expense_date") @db.Date
+  amount          Decimal        @db.Decimal(14, 2)
+  paymentMode     PaymentMode    @map("payment_mode")
+  paidTo          String?        @map("paid_to")
+  // Bill, receipt or UPI / bank transaction number
+  referenceNumber String?        @map("reference_number")
+  notes           String?
+  status          DocumentStatus @default(COMPLETED)
+  createdById     String?        @map("created_by") @db.Uuid
+  cancelledById   String?        @map("cancelled_by_id") @db.Uuid
+  cancelledAt     DateTime?      @map("cancelled_at")
+  cancelReason    String?        @map("cancel_reason")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+  updatedById     String?        @map("updated_by") @db.Uuid
+
+  business  Business        @relation(fields: [businessId], references: [id])
+  category  ExpenseCategory @relation(fields: [categoryId], references: [id])
+  createdBy User?           @relation("ExpenseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([businessId, number])
+  @@index([businessId, expenseDate])
+  @@index([categoryId, expenseDate])
+  @@map("expenses")
 }

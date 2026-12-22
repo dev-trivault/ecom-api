@@ -5,7 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import type { RequestHandler } from 'express';
 import helmet from 'helmet';
-import { ACCESS_COOKIE } from './common/auth/cookies.js';
+import { FIRM_COOKIES } from './common/auth/cookies.js';
 import type { Env } from './config/env.js';
 
 // Vercel's compiler reads helmet's CommonJS types here and rejects a direct call. At runtime it is the same function.
@@ -36,11 +36,11 @@ export function configureApp(app: NestExpressApplication) {
       new DocumentBuilder()
         .setTitle('Ecom Business API')
         .setDescription(
-          'Inventory management API. Log in with POST /api/v1/auth/login, copy `accessToken` and click Authorize.',
+          'Inventory management API. Log in with POST /api/v1/auth/login (or /api/v1/admin/auth/login for the Admin routes), copy `accessToken` and click Authorize.',
         )
         .setVersion('1.0')
         .addBearerAuth()
-        .addCookieAuth(ACCESS_COOKIE)
+        .addCookieAuth(FIRM_COOKIES.access)
         .build(),
     );
     SwaggerModule.setup('docs', app, document, {

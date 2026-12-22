@@ -19,9 +19,17 @@ import { DocumentListQueryDto } from '../../common/dto/date-range.dto.js';
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export class ReturnItemDto {
-  /** The SKU that was originally sent to the customer */
+  /** Main, other or combo SKU that was sent. Stock moves for every product that has it. Send this or `variantId`. */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(60)
+  sku?: string;
+
+  /** One exact SKU, e.g. a single product out of a combo */
+  @IsOptional()
   @IsUUID()
-  variantId: string;
+  variantId?: string;
 
   @Type(() => Number)
   @IsInt()

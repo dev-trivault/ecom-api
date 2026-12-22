@@ -40,6 +40,7 @@ function uniqueFields(exception: Prisma.PrismaClientKnownRequestError): string[]
   const meta = exception.meta as Record<string, any> | undefined;
   const target = meta?.target ?? meta?.driverAdapterError?.cause?.constraint?.fields;
   const fields: string[] = Array.isArray(target) ? target : typeof target === 'string' ? [target] : [];
-  // Depending on the driver, these are Prisma field names or snake_case column names.
-  return fields.map((f) => f.replaceAll('_', ' '));
+  // Depending on the driver, these are Prisma field names or snake_case column names. Names are unique per firm,
+  // so the firm column is part of most unique keys but means nothing to the user.
+  return fields.filter((f) => f !== 'businessId' && f !== 'business_id').map((f) => f.replaceAll('_', ' '));
 }

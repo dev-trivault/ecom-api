@@ -3,6 +3,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { BusinessService } from '../business/business.service.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
+import { requireBusinessId } from '../../common/auth/request-context.js';
 import { pageArgs, paginated } from '../../common/dto/pagination.dto.js';
 import { timestampRange } from '../../common/utils/dates.js';
 import { toCsv } from '../../common/utils/strings.js';
@@ -19,7 +20,6 @@ export interface StockRow {
   size: string | null;
   color: string | null;
   costPrice: number;
-  sellingPrice: number;
   lowStockThreshold: number;
   quantity: number;
   stockValue: number;
@@ -63,18 +63,7 @@ export class InventoryService {
       Prisma.sql`${this.stockQuery(query)} ORDER BY "productName" ASC, sku ASC`,
     );
     return toCsv(
-      [
-        'Product',
-        'SKU',
-        'Size',
-        'Color',
-        'Category',
-        'Quantity',
-        'Low stock level',
-        'Cost price',
-        'Selling price',
-        'Stock value',
-      ],
+      ['Product', 'SKU', 'Size', 'Color', 'Category', 'Quantity', 'Low stock level', 'Cost price', 'Stock value'],
       rows.map((r) => [
         r.productName,
         r.sku,
@@ -84,7 +73,6 @@ export class InventoryService {
         r.quantity,
         r.lowStockThreshold,
         r.costPrice,
-        r.sellingPrice,
         r.stockValue,
       ]),
     );
@@ -171,23 +159,31 @@ export class InventoryService {
       SELECT v.id AS "variantId",
              p.id AS "productId",
              p.name AS "productName",
-             p.category,
+             c.name AS category,
              v.sku,
              v.size,
              v.color,
              v.cost_price::float8 AS "costPrice",
-             v.selling_price::float8 AS "sellingPrice",
              v.low_stock_threshold AS "lowStockThreshold",
              COALESCE(SUM(sl.quantity), 0)::int AS quantity,
              (GREATEST(COALESCE(SUM(sl.quantity), 0), 0) * v.cost_price)::float8 AS "stockValue"
       FROM product_variants v
       JOIN products p ON p.id = v.product_id
+      LEFT JOIN categories c ON c.id = p.category_id
       LEFT JOIN stock_levels sl ON sl.variant_id = v.id ${warehouseJoin}
-      WHERE v.is_active = true
+      WHERE v.business_id = ${requireBusinessId()}::uuid
+        AND v.is_active = true
         AND p.is_active = true
-        ${like ? Prisma.sql`AND (v.sku ILIKE ${like} OR p.name ILIKE ${like} OR v.barcode ILIKE ${like})` : Prisma.empty}
-        ${query.category ? Prisma.sql`AND p.category = ${query.category}` : Prisma.empty}
-      GROUP BY v.id, p.id
+        ${
+          like
+            ? Prisma.sql`AND (v.sku ILIKE ${like} OR p.name ILIKE ${like} OR v.barcode ILIKE ${like}
+                OR EXISTS (SELECT 1 FROM other_skus os
+                           WHERE os.variant_id = v.id AND os.business_id = v.business_id
+                             AND os.is_active = true AND os.sku ILIKE ${like}))`
+            : Prisma.empty
+        }
+        ${query.categoryId ? Prisma.sql`AND p.category_id = ${query.categoryId}::uuid` : Prisma.empty}
+      GROUP BY v.id, p.id, c.id
       ${having}`;
   }
 }

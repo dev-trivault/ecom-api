@@ -2,14 +2,18 @@ import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nes
 import type { Request } from 'express';
 import { Observable } from 'rxjs';
 import type { AuthUser } from './auth-user.js';
-import { runAsActor } from './request-actor.js';
+import { runInRequestContext } from './request-context.js';
 
-/** Makes the authenticated user available to the Prisma audit extension for the whole request. */
+/** Makes the signed-in user and their firm available to the Prisma extensions for the whole request. */
 @Injectable()
-export class RequestActorInterceptor implements NestInterceptor {
+export class RequestContextInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const user = context.switchToHttp().getRequest<Request & { user?: AuthUser }>().user;
     if (!user) return next.handle();
-    return new Observable((subscriber) => runAsActor(user.userId, () => next.handle().subscribe(subscriber)));
+    return new Observable((subscriber) =>
+      runInRequestContext({ userId: user.userId, businessId: user.businessId }, () =>
+        next.handle().subscribe(subscriber),
+      ),
+    );
   }
 }

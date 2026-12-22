@@ -2,12 +2,13 @@ import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import type { CookieOptions, Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import type { Env } from '../../config/env.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
-import { ACCESS_COOKIE, REFRESH_COOKIE } from '../../common/auth/cookies.js';
+import { clearSessionCookies, FIRM_COOKIES, readCookie, setSessionCookies } from '../../common/auth/cookies.js';
 import { CurrentUser, Public } from '../../common/auth/decorators.js';
-import { AuthService, ClientMeta, IssuedTokens } from './auth.service.js';
+import { clientMeta, type IssuedTokens } from '../../common/auth/tokens.js';
+import { AuthService } from './auth.service.js';
 import { ChangePasswordDto, ForgotPasswordDto, LoginDto, RefreshDto, ResetPasswordDto } from './dto/auth.dto.js';
 
 const AUTH_THROTTLE = { default: { limit: 10, ttl: 60_000 } };
@@ -46,7 +47,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get a new access token using the refresh token (cookie or body)' })
   async refresh(@Body() dto: RefreshDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const token = dto.refreshToken ?? (req.cookies as Record<string, string> | undefined)?.[REFRESH_COOKIE];
+    const token = dto.refreshToken ?? readCookie(req, FIRM_COOKIES.refresh);
     try {
       const tokens = await this.auth.refresh(token, clientMeta(req));
       this.setCookies(res, tokens);
@@ -66,7 +67,7 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Log out this device' })
   async logout(@Body() dto: RefreshDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const token = dto.refreshToken ?? (req.cookies as Record<string, string> | undefined)?.[REFRESH_COOKIE];
+    const token = dto.refreshToken ?? readCookie(req, FIRM_COOKIES.refresh);
     await this.auth.logout(token);
     this.clearCookies(res);
   }
@@ -131,28 +132,11 @@ export class AuthController {
     };
   }
 
-  private cookieOptions(): CookieOptions {
-    return {
-      httpOnly: true,
-      secure: this.config.get('COOKIE_SECURE_RESOLVED', { infer: true }),
-      sameSite: 'lax',
-      path: '/',
-    };
-  }
-
   private setCookies(res: Response, tokens: IssuedTokens) {
-    const options = this.cookieOptions();
-    res.cookie(ACCESS_COOKIE, tokens.accessToken, { ...options, maxAge: tokens.accessTokenExpiresIn * 1000 });
-    res.cookie(REFRESH_COOKIE, tokens.refreshToken, { ...options, expires: tokens.refreshTokenExpiresAt });
+    setSessionCookies(res, FIRM_COOKIES, tokens, this.config.get('COOKIE_SECURE_RESOLVED', { infer: true }));
   }
 
   private clearCookies(res: Response) {
-    const options = this.cookieOptions();
-    res.clearCookie(ACCESS_COOKIE, options);
-    res.clearCookie(REFRESH_COOKIE, options);
+    clearSessionCookies(res, FIRM_COOKIES, this.config.get('COOKIE_SECURE_RESOLVED', { infer: true }));
   }
-}
-
-function clientMeta(req: Request): ClientMeta {
-  return { userAgent: req.headers['user-agent'], ipAddress: req.ip };
 }

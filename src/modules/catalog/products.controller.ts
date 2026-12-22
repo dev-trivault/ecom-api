@@ -25,12 +25,6 @@ export class ProductsController {
     return this.products.list(query);
   }
 
-  @Get('categories')
-  @ApiOperation({ summary: 'Distinct product categories, for filters and suggestions' })
-  categories() {
-    return this.products.categories();
-  }
-
   @Get(':id')
   get(@Param('id', ParseUUIDPipe) id: string) {
     return this.products.get(id);
@@ -63,13 +57,13 @@ export class VariantsController {
   @Get('search')
   @ApiOperation({ summary: 'Search active SKUs by SKU, barcode or product name' })
   search(@Query() query: VariantSearchDto) {
-    return this.products.searchVariants(query.q, query.limit);
+    return this.products.searchVariants(query);
   }
 
   @Get('lookup')
   @ApiOperation({ summary: 'Find one SKU by exact SKU code or barcode (barcode scanners)' })
   lookup(@Query() query: VariantLookupDto) {
-    return this.products.lookupVariant(query.code);
+    return this.products.lookupVariant(query);
   }
 
   @Patch(':id')

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import type { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
+import { requireBusinessId } from '../../common/auth/request-context.js';
 import { pageArgs, paginated } from '../../common/dto/pagination.dto.js';
 import { dateRange, toDbDate } from '../../common/utils/dates.js';
 import { clean } from '../../common/utils/strings.js';
@@ -55,6 +56,7 @@ export class DispatchesService {
               { orderNumber: { contains: search, mode: 'insensitive' } },
               { trackingNumber: { contains: search, mode: 'insensitive' } },
               { items: { some: { variant: { sku: { contains: search, mode: 'insensitive' } } } } },
+              { items: { some: { enteredSku: { contains: search, mode: 'insensitive' } } } },
             ],
           }
         : {}),
@@ -136,15 +138,18 @@ export class DispatchesService {
         }
       }
 
+      const items = await this.stock.resolveItems(tx, dto.items);
       await this.stock.loadVariants(
         tx,
-        dto.items.map((i) => i.variantId),
+        items.map((i) => i.variantId),
       );
       const warehouseId = await this.warehouses.resolve(tx, dto.warehouseId);
       const number = await this.numbers.next(tx, 'DISPATCH');
 
+      const businessId = requireBusinessId();
       const dispatch = await tx.dispatch.create({
         data: {
+          businessId,
           number,
           channelId: dto.channelId,
           warehouseId,
@@ -152,16 +157,25 @@ export class DispatchesService {
           trackingNumber: clean(dto.trackingNumber),
           dispatchDate: toDbDate(dto.dispatchDate),
           notes: clean(dto.notes),
-          totalQuantity: dto.items.reduce((s, i) => s + i.quantity, 0),
+          totalQuantity: items.reduce((s, i) => s + i.quantity, 0),
           createdById: user.userId,
-          items: { createMany: { data: dto.items.map((i) => ({ variantId: i.variantId, quantity: i.quantity })) } },
+          items: {
+            createMany: {
+              data: items.map((i) => ({
+                businessId,
+                variantId: i.variantId,
+                enteredSku: i.enteredSku,
+                quantity: i.quantity,
+              })),
+            },
+          },
         },
       });
 
       await this.stock.apply(
         tx,
         { warehouseId, userId: user.userId, dispatchId: dispatch.id },
-        dto.items.map((i) => ({ variantId: i.variantId, quantity: -i.quantity, type: 'DISPATCH' as const })),
+        items.map((i) => ({ variantId: i.variantId, quantity: -i.quantity, type: 'DISPATCH' as const })),
       );
       return dispatch.id;
     }, TX_OPTIONS);

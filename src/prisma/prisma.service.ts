@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { PrismaClient } from '../generated/prisma/client.js';
 import type { Env } from '../config/env.js';
 import { auditExtension } from './audit.extension.js';
+import { tenantExtension } from './tenant.extension.js';
 
 /** Interactive transaction client, for helpers that must run inside a caller's transaction. */
 export type Tx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
@@ -27,8 +28,8 @@ export class PrismaService extends PrismaClient implements OnModuleDestroy {
       // Neon sleeps when idle, and the default 2 s can run out while the first entry of the day wakes it.
       transactionOptions: { maxWait: 10_000 },
     });
-    // The audit extension adds no types, so the extended client is still a PrismaService to every caller.
-    return this.$extends(auditExtension) as this;
+    // Neither extension adds types, so the extended client is still a PrismaService to every caller.
+    return this.$extends(auditExtension).$extends(tenantExtension) as this;
   }
 
   async onModuleDestroy() {

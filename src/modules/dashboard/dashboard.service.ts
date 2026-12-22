@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { requireBusinessId } from '../../common/auth/request-context.js';
 import { BusinessService } from '../business/business.service.js';
 import { addDays, toDbDate, todayIn } from '../../common/utils/dates.js';
 import { InventoryService } from '../inventory/inventory.service.js';
@@ -122,7 +123,7 @@ export class DashboardService {
         FROM product_variants v
         JOIN products p ON p.id = v.product_id
         LEFT JOIN stock_levels sl ON sl.variant_id = v.id
-        WHERE v.is_active AND p.is_active
+        WHERE v.business_id = ${requireBusinessId()}::uuid AND v.is_active AND p.is_active
         GROUP BY v.id
       ) s`);
     return row ?? { skus: 0, units: 0, value: 0, low: 0, out: 0 };

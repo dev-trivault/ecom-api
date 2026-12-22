@@ -2,13 +2,14 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import type { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService, Tx } from '../../prisma/prisma.service.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
+import { requireBusinessId } from '../../common/auth/request-context.js';
 import { pageArgs, paginated } from '../../common/dto/pagination.dto.js';
 import { dateRange, toDbDate } from '../../common/utils/dates.js';
 import { clean } from '../../common/utils/strings.js';
 import { DocumentNumberService } from '../inventory/document-number.service.js';
 import { StockService } from '../inventory/stock.service.js';
 import { WarehousesService } from '../inventory/warehouses.service.js';
-import { CreateReturnDto, ReturnItemDto, ReturnQueryDto } from './returns.dto.js';
+import { CreateReturnDto, ReturnQueryDto } from './returns.dto.js';
 
 const TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
 
@@ -44,6 +45,7 @@ export class ReturnsService {
               { orderNumber: { contains: search, mode: 'insensitive' } },
               { trackingNumber: { contains: search, mode: 'insensitive' } },
               { items: { some: { variant: { sku: { contains: search, mode: 'insensitive' } } } } },
+              { items: { some: { enteredSku: { contains: search, mode: 'insensitive' } } } },
             ],
           }
         : {}),
@@ -92,22 +94,25 @@ export class ReturnsService {
       const channel = await tx.salesChannel.findUnique({ where: { id: dto.channelId } });
       if (!channel) throw new NotFoundException('Sales channel not found');
 
+      const items = await this.stock.resolveItems(tx, dto.items);
       // Returned products may have been deactivated since they were sold, so allow inactive SKUs.
       await this.stock.loadVariants(
         tx,
-        dto.items.map((i) => i.variantId),
+        items.map((i) => i.variantId),
         { allowInactive: true },
       );
 
       const dispatch = await this.findOriginalDispatch(tx, dto, orderNumber);
-      if (dispatch) await this.assertNotOverReturned(tx, dispatch.id, dto.items);
+      if (dispatch) await this.assertNotOverReturned(tx, dispatch.id, items);
 
       const warehouseId = await this.warehouses.resolve(tx, dto.warehouseId ?? dispatch?.warehouseId);
       const number = await this.numbers.next(tx, 'RETURN');
-      const good = dto.items.filter((i) => i.condition === 'GOOD');
+      const good = items.filter((i) => i.condition === 'GOOD');
 
+      const businessId = requireBusinessId();
       const salesReturn = await tx.salesReturn.create({
         data: {
+          businessId,
           number,
           channelId: dto.channelId,
           warehouseId,
@@ -117,12 +122,18 @@ export class ReturnsService {
           trackingNumber: clean(dto.trackingNumber),
           returnDate: toDbDate(dto.returnDate),
           notes: clean(dto.notes),
-          totalQuantity: dto.items.reduce((s, i) => s + i.quantity, 0),
+          totalQuantity: items.reduce((s, i) => s + i.quantity, 0),
           restockedQuantity: good.reduce((s, i) => s + i.quantity, 0),
           createdById: user.userId,
           items: {
             createMany: {
-              data: dto.items.map((i) => ({ variantId: i.variantId, quantity: i.quantity, condition: i.condition })),
+              data: items.map((i) => ({
+                businessId,
+                variantId: i.variantId,
+                enteredSku: i.enteredSku,
+                quantity: i.quantity,
+                condition: i.condition,
+              })),
             },
           },
         },
@@ -198,7 +209,7 @@ export class ReturnsService {
   }
 
   /** A linked return cannot bring back more units of a SKU than were packed for that order. */
-  private async assertNotOverReturned(tx: Tx, dispatchId: string, items: ReturnItemDto[]) {
+  private async assertNotOverReturned(tx: Tx, dispatchId: string, items: { variantId: string; quantity: number }[]) {
     const [packed, previous] = await Promise.all([
       tx.dispatchItem.findMany({
         where: { dispatchId },

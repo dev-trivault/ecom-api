@@ -29,6 +29,12 @@ const envSchema = z.object({
   SMTP_USER: optionalText,
   SMTP_PASSWORD: optionalText,
   MAIL_FROM: optionalText,
+  R2_ACCOUNT_ID: optionalText,
+  R2_ACCESS_KEY_ID: optionalText,
+  R2_SECRET_ACCESS_KEY: optionalText,
+  R2_BUCKET: optionalText,
+  R2_PUBLIC_URL: optionalText,
+  AI_GATEWAY_API_KEY: optionalText,
   CORS_ORIGINS: z
     .string()
     .optional()
@@ -58,6 +64,18 @@ export function validateEnv(raw: Record<string, unknown>): Env {
   // Password reset links point here, so a wrong value sends people to a page that is not ours.
   if (env.NODE_ENV === 'production' && !env.WEB_APP_URL.startsWith('https://')) {
     throw new Error('Invalid environment variables:\n  - WEB_APP_URL: must be the https:// address of the web app');
+  }
+  const r2Keys = ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'R2_PUBLIC_URL'] as const;
+  const missingR2 = r2Keys.filter((key) => !env[key]);
+  if (missingR2.length && missingR2.length < r2Keys.length) {
+    throw new Error(
+      `Invalid environment variables:\n  - ${missingR2.join(', ')}: photo storage (Cloudflare R2) needs all five R2_ settings`,
+    );
+  }
+  if (env.R2_PUBLIC_URL && !env.R2_PUBLIC_URL.startsWith('https://')) {
+    throw new Error(
+      'Invalid environment variables:\n  - R2_PUBLIC_URL: must be the https:// public address of the bucket',
+    );
   }
   const cookieSecure =
     env.COOKIE_SECURE === undefined || env.COOKIE_SECURE === ''

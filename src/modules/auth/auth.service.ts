@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -14,24 +14,18 @@ import bcrypt from 'bcryptjs';
 import type { Env } from '../../config/env.js';
 import { PrismaService, Tx } from '../../prisma/prisma.service.js';
 import type { AccessTokenPayload, AuthUser } from '../../common/auth/auth-user.js';
+import {
+  BCRYPT_ROUNDS,
+  hashToken,
+  newRefreshToken,
+  type ClientMeta,
+  type IssuedTokens,
+} from '../../common/auth/tokens.js';
 import { BusinessService } from '../business/business.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { ChangePasswordDto, ForgotPasswordDto, LoginDto, ResetPasswordDto } from './dto/auth.dto.js';
 import { passwordResetEmail } from './password-reset-email.js';
 
-export interface ClientMeta {
-  userAgent?: string;
-  ipAddress?: string;
-}
-
-export interface IssuedTokens {
-  accessToken: string;
-  refreshToken: string;
-  accessTokenExpiresIn: number; // seconds
-  refreshTokenExpiresAt: Date;
-}
-
-const BCRYPT_ROUNDS = 12;
 const RESET_LINK_TTL_MINUTES = 30;
 // At most one reset email a minute, so the form cannot be used to flood the inbox.
 const RESET_EMAIL_COOLDOWN_MS = 60_000;
@@ -56,11 +50,15 @@ export class AuthService {
   }
 
   async login(dto: LoginDto, meta: ClientMeta) {
-    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      include: { business: { select: { isActive: true, archivedAt: true } } },
+    });
     // Same message for unknown email and wrong password, so emails cannot be probed.
     const valid = user && (await bcrypt.compare(dto.password, user.passwordHash));
     if (!user || !valid) throw new UnauthorizedException('Incorrect email or password');
-    if (!user.isActive) throw new ForbiddenException('This account has been disabled');
+    if (!isOn(user)) throw new ForbiddenException('This account has been disabled');
+    if (!isOn(user.business)) throw new ForbiddenException('This business has been turned off');
 
     const maxDevices = this.config.get('MAX_LOGIN_DEVICES', { infer: true });
     return this.prisma.$transaction(async (tx) => {
@@ -80,7 +78,7 @@ export class AuthService {
         });
       }
       await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-      return this.createSession(tx, user.id, meta);
+      return this.createSession(tx, user, meta);
     });
   }
 
@@ -90,9 +88,9 @@ export class AuthService {
 
     const session = await this.prisma.session.findUnique({
       where: { refreshTokenHash: hashToken(refreshToken) },
-      include: { user: true },
+      include: { user: { include: { business: { select: { isActive: true, archivedAt: true } } } } },
     });
-    if (!session || session.revokedAt || session.expiresAt < new Date() || !session.user.isActive) {
+    if (!session || session.revokedAt || session.expiresAt < new Date() || !canLogIn(session.user)) {
       throw new UnauthorizedException('Your session has expired, please log in again');
     }
 
@@ -108,7 +106,11 @@ export class AuthService {
         ipAddress: meta.ipAddress ?? session.ipAddress,
       },
     });
-    return this.tokens(session.userId, session.id, nextToken, expiresAt);
+    return this.tokens(
+      { userId: session.userId, businessId: session.user.businessId, sessionId: session.id },
+      nextToken,
+      expiresAt,
+    );
   }
 
   async logout(refreshToken: string | undefined) {
@@ -125,7 +127,8 @@ export class AuthService {
         where: { id: user.userId },
         select: { id: true, name: true, email: true, phone: true },
       }),
-      this.business.get(),
+      // By id, not from the request: right after login there is no signed-in request yet.
+      this.business.getById(user.businessId),
     ]);
     return { user: profile, business };
   }
@@ -170,9 +173,12 @@ export class AuthService {
 
   async forgotPassword(dto: ForgotPasswordDto, meta: ClientMeta) {
     this.mail.assertConfigured();
-    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+      include: { business: { select: { isActive: true, archivedAt: true } } },
+    });
     // Same answer whether or not the email is the login, so the form cannot be used to find it.
-    if (!user?.isActive) return;
+    if (!user || !canLogIn(user)) return;
     const recent = await this.prisma.passwordResetToken.findFirst({
       where: { userId: user.id, createdAt: { gt: new Date(Date.now() - RESET_EMAIL_COOLDOWN_MS) } },
       select: { id: true },
@@ -191,7 +197,7 @@ export class AuthService {
 
     // The token goes in the #fragment, which browsers never send to a server, so it stays out of request logs.
     const webAppUrl = this.config.get('WEB_APP_URL', { infer: true }).replace(/\/+$/, '');
-    const { name: businessName } = await this.business.get();
+    const { name: businessName } = await this.business.getById(user.businessId);
     const message = passwordResetEmail({
       to: user.email,
       name: user.name,
@@ -214,9 +220,13 @@ export class AuthService {
     const invalid = new BadRequestException('This reset link has expired or was already used. Ask for a new one.');
     const record = await this.prisma.passwordResetToken.findUnique({
       where: { tokenHash: hashToken(dto.token) },
-      include: { user: { select: { isActive: true } } },
+      include: {
+        user: {
+          select: { isActive: true, archivedAt: true, business: { select: { isActive: true, archivedAt: true } } },
+        },
+      },
     });
-    if (!record || record.usedAt || record.expiresAt < new Date() || !record.user.isActive) throw invalid;
+    if (!record || record.usedAt || record.expiresAt < new Date() || !canLogIn(record.user)) throw invalid;
 
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
     await this.prisma.$transaction(async (tx) => {
@@ -236,28 +246,26 @@ export class AuthService {
 
   private async createSession(
     tx: Tx,
-    userId: string,
+    user: { id: string; businessId: string },
     meta: ClientMeta,
   ): Promise<{ tokens: IssuedTokens; authUser: AuthUser }> {
     const refreshToken = newRefreshToken();
     const session = await tx.session.create({
       data: {
-        userId,
+        userId: user.id,
         refreshTokenHash: hashToken(refreshToken),
         expiresAt: this.refreshTokenExpiry(),
         userAgent: meta.userAgent?.slice(0, 255),
         ipAddress: meta.ipAddress,
       },
     });
-    return {
-      tokens: this.tokens(userId, session.id, refreshToken, session.expiresAt),
-      authUser: { userId, sessionId: session.id },
-    };
+    const authUser: AuthUser = { userId: user.id, businessId: user.businessId, sessionId: session.id };
+    return { tokens: this.tokens(authUser, refreshToken, session.expiresAt), authUser };
   }
 
-  private tokens(userId: string, sessionId: string, refreshToken: string, refreshTokenExpiresAt: Date): IssuedTokens {
+  private tokens(authUser: AuthUser, refreshToken: string, refreshTokenExpiresAt: Date): IssuedTokens {
     const ttlSeconds = this.config.get('JWT_ACCESS_TTL_MINUTES', { infer: true }) * 60;
-    const payload: AccessTokenPayload = { sub: userId, sid: sessionId };
+    const payload: AccessTokenPayload = { sub: authUser.userId, bid: authUser.businessId, sid: authUser.sessionId };
     return {
       accessToken: this.jwt.sign(payload, { expiresIn: ttlSeconds }),
       refreshToken,
@@ -272,11 +280,14 @@ export class AuthService {
   }
 }
 
-function newRefreshToken(): string {
-  return randomBytes(48).toString('base64url');
+type OnOff = { isActive: boolean; archivedAt: Date | null };
+
+/** The admin panel can turn a login or a business off, or move it to the archive. */
+function isOn(record: OnOff): boolean {
+  return record.isActive && !record.archivedAt;
 }
 
-/** Refresh and reset tokens are long random strings, so a fast SHA-256 is enough (no bcrypt needed). */
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
+/** A login works only while both it and its business are on. */
+function canLogIn(user: OnOff & { business: OnOff }): boolean {
+  return isOn(user) && isOn(user.business);
 }

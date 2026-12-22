@@ -32,9 +32,8 @@ export class StockQueryDto extends PaginationQueryDto {
   warehouseId?: string;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  category?: string;
+  @IsUUID()
+  categoryId?: string;
 }
 
 export class MovementQueryDto extends PaginationQueryDto {

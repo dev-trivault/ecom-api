@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService, Tx } from '../../prisma/prisma.service.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
+import { requireBusinessId } from '../../common/auth/request-context.js';
 import { pageArgs, paginated } from '../../common/dto/pagination.dto.js';
 import { dateRange, toDbDate } from '../../common/utils/dates.js';
 import { clean } from '../../common/utils/strings.js';
@@ -95,8 +96,10 @@ export class PurchasesService {
         return { variantId: i.variantId, quantity: i.quantity, unitCost, lineTotal: unitCost.mul(i.quantity) };
       });
 
+      const businessId = requireBusinessId();
       const purchase = await tx.purchase.create({
         data: {
+          businessId,
           number,
           supplierId: dto.supplierId,
           warehouseId,
@@ -106,7 +109,7 @@ export class PurchasesService {
           totalQuantity: lines.reduce((s, l) => s + l.quantity, 0),
           totalAmount: lines.reduce((s, l) => s.add(l.lineTotal), new Prisma.Decimal(0)),
           createdById: user.userId,
-          items: { createMany: { data: lines } },
+          items: { createMany: { data: lines.map((l) => ({ ...l, businessId })) } },
         },
       });
 

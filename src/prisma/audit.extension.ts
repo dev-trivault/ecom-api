@@ -1,5 +1,5 @@
 import { Prisma } from '../generated/prisma/client.js';
-import { currentActorId } from '../common/auth/request-actor.js';
+import { currentActorId } from '../common/auth/request-context.js';
 
 type Data = Record<string, unknown>;
 
@@ -62,7 +62,8 @@ function stampNested(data: Data, actorId: string) {
     if (!isRecord(value)) continue;
     if ('create' in value) forEachRecord(value.create, (r) => stampCreate(r, actorId));
     if (isRecord(value.createMany)) forEachRecord(value.createMany.data, (r) => stampCreate(r, actorId));
-    if ('update' in value) forEachRecord(value.update, (r) => stampUpdate(isRecord(r) && 'data' in r ? r.data : r, actorId));
+    if ('update' in value)
+      forEachRecord(value.update, (r) => stampUpdate(isRecord(r) && 'data' in r ? r.data : r, actorId));
     if ('updateMany' in value) forEachRecord(value.updateMany, (r) => stampUpdate(isRecord(r) ? r.data : r, actorId));
     if ('upsert' in value)
       forEachRecord(value.upsert, (r) => {

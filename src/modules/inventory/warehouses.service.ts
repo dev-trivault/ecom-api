@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService, Tx } from '../../prisma/prisma.service.js';
+import { requireBusinessId } from '../../common/auth/request-context.js';
 import { clean } from '../../common/utils/strings.js';
 import { CreateWarehouseDto, UpdateWarehouseDto } from './dto/warehouse.dto.js';
 
@@ -15,7 +16,7 @@ export class WarehousesService {
 
   create(dto: CreateWarehouseDto) {
     return this.prisma.warehouse.create({
-      data: { name: dto.name.trim(), address: clean(dto.address) },
+      data: { businessId: requireBusinessId(), name: dto.name.trim(), address: clean(dto.address) },
     });
   }
 

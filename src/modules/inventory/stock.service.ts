@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { StockMovementType } from '../../generated/prisma/enums.js';
 import type { Prisma } from '../../generated/prisma/client.js';
-import type { Tx } from '../../prisma/prisma.service.js';
+import type { PrismaService, Tx } from '../../prisma/prisma.service.js';
+import { normalizeSku } from '../../common/utils/strings.js';
 import { BusinessService } from '../business/business.service.js';
 
 export interface StockChange {
@@ -20,6 +21,14 @@ export interface StockContext {
   dispatchId?: string;
   salesReturnId?: string;
 }
+
+/** What an entry form sends per line: a SKU code (main, other or combo), or one exact SKU by id. */
+export interface EntryItem {
+  sku?: string;
+  variantId?: string;
+}
+
+export type ResolvedItem<T> = Omit<T, keyof EntryItem> & { variantId: string; enteredSku: string | null };
 
 export interface VariantInfo {
   id: string;
@@ -42,7 +51,7 @@ export class StockService {
     const effective = changes.filter((c) => c.quantity !== 0);
     if (effective.length === 0) return;
 
-    const { isNegativeStockAllowed } = await this.business.get(tx);
+    const { id: businessId, isNegativeStockAllowed } = await this.business.get(tx);
     if (!isNegativeStockAllowed) await this.assertAvailable(tx, ctx, effective);
 
     // A fixed lock order (by variant id) prevents deadlocks between two entries that
@@ -53,6 +62,7 @@ export class StockService {
       const level = await tx.stockLevel.upsert({
         where: { variantId_warehouseId: { variantId: change.variantId, warehouseId: ctx.warehouseId } },
         create: {
+          businessId,
           variantId: change.variantId,
           warehouseId: ctx.warehouseId,
           quantity: change.quantity,
@@ -70,6 +80,7 @@ export class StockService {
 
       await tx.stockMovement.create({
         data: {
+          businessId,
           warehouseId: ctx.warehouseId,
           variantId: change.variantId,
           type: change.type,
@@ -84,6 +95,49 @@ export class StockService {
         },
       });
     }
+  }
+
+  /**
+   * The variants each SKU code stands for: the one whose main SKU it is (first), and every one that has it as another
+   * SKU. A combo SKU stands for all the products in the combo.
+   */
+  async variantIdsBySku(db: Tx | PrismaService, skus: string[]): Promise<Map<string, string[]>> {
+    const [own, others] = await Promise.all([
+      db.productVariant.findMany({ where: { sku: { in: skus } }, select: { id: true, sku: true } }),
+      db.otherSku.findMany({
+        where: { sku: { in: skus }, isActive: true },
+        orderBy: { id: 'asc' },
+        select: { variantId: true, sku: true },
+      }),
+    ]);
+    const ids = new Map<string, Set<string>>();
+    for (const { sku, variantId } of [...own.map((v) => ({ sku: v.sku, variantId: v.id })), ...others]) {
+      ids.set(sku, (ids.get(sku) ?? new Set()).add(variantId));
+    }
+    return new Map([...ids].map(([sku, set]) => [sku, [...set]]));
+  }
+
+  /**
+   * Turns entry lines into one line per variant whose stock moves. A line with a `sku` becomes a line for every
+   * variant the code stands for, each with the full quantity; a line with a `variantId` is that one variant only.
+   */
+  async resolveItems<T extends EntryItem>(tx: Tx, items: T[]): Promise<ResolvedItem<T>[]> {
+    const codes = items.flatMap((i) => (i.sku ? [normalizeSku(i.sku)] : []));
+    const bySku = codes.length ? await this.variantIdsBySku(tx, [...new Set(codes)]) : new Map<string, string[]>();
+    const own = codes.length
+      ? await tx.productVariant.findMany({ where: { sku: { in: codes } }, select: { id: true, sku: true } })
+      : [];
+    const ownId = new Map(own.map((v) => [v.sku, v.id]));
+
+    return items.flatMap(({ sku, variantId, ...rest }) => {
+      if (!sku === !variantId) throw new BadRequestException('Choose a SKU for every product');
+      if (variantId) return [{ ...rest, variantId, enteredSku: null }];
+      const code = normalizeSku(sku!);
+      const ids = bySku.get(code);
+      if (!ids) throw new BadRequestException(`SKU ${code} was not found. Please refresh and try again.`);
+      const isPlainSku = ids.length === 1 && ids[0] === ownId.get(code);
+      return ids.map((id) => ({ ...rest, variantId: id, enteredSku: isPlainSku ? null : code }));
+    });
   }
 
   /**
