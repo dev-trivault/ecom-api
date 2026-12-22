@@ -2,11 +2,11 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { validateEnv, type Env } from './config/env.js';
 import { JwtAuthGuard } from './common/auth/jwt-auth.guard.js';
 import { RequestContextInterceptor } from './common/auth/request-context.interceptor.js';
 import { PrismaExceptionFilter } from './common/filters/prisma-exception.filter.js';
+import { RateLimitGuard } from './common/rate-limit/rate-limit.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
@@ -33,8 +33,6 @@ import { SuppliersModule } from './modules/suppliers/suppliers.module.js';
         secret: config.get('JWT_ACCESS_SECRET', { infer: true }),
       }),
     }),
-    // Generous default; auth routes set tighter limits with @Throttle.
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 600 }]),
     PrismaModule,
     HealthModule,
     AuthModule,
@@ -53,7 +51,7 @@ import { SuppliersModule } from './modules/suppliers/suppliers.module.js';
   ],
   providers: [
     // Order matters: rate limit, then authenticate.
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: RateLimitGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor },
     { provide: APP_FILTER, useClass: PrismaExceptionFilter },

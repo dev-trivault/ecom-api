@@ -1,12 +1,12 @@
 import { Controller, Get, ServiceUnavailableException, VERSION_NEUTRAL } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { SkipThrottle } from '@nestjs/throttler';
+import { SkipRateLimit } from '../../common/rate-limit/rate-limit.js';
 import { Public } from '../../common/auth/decorators.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 
 @ApiTags('Health')
 @Public()
-@SkipThrottle()
+@SkipRateLimit()
 @Controller({ path: 'health', version: VERSION_NEUTRAL })
 export class HealthController {
   constructor(private readonly prisma: PrismaService) {}

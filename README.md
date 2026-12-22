@@ -31,12 +31,16 @@ Each firm has its own logins and sees only its own data. There is no sign-up. "F
 The API runs as a Vercel project in Singapore (`sin1`, set in `vercel.json`) next to a Neon Postgres database.
 Production builds apply new migrations first (`npm run db:deploy`), so a deploy never needs a manual migrate.
 
-1. In Vercel, import this repo as its own project, then add a Neon database from Storage, region **Singapore**.
-   That sets `DATABASE_URL` (pooled, used by the app) and `DATABASE_URL_UNPOOLED` (used by migrations).
-2. Add these in Settings → Environment Variables (Production), then deploy:
+1. The database is the Neon project linked in `.neon` (branch `production`, Singapore); `neon.ts` holds its policy.
+   `neon env pull` writes its addresses to the git-ignored `.env.neon` (`envFiles` in `neon.ts`). Never put them in
+   `.env`: that is the local database, and Prisma would send local migrations to the live one.
+2. In Vercel, import this repo as its own project. Add these in Settings → Environment Variables (Production), then
+   deploy:
 
    | Setting | Value |
    |---|---|
+   | `DATABASE_URL` | Neon's pooled address (`-pooler` in the host), used by the app |
+   | `DATABASE_URL_UNPOOLED` | Neon's direct address, used by migrations during the build |
    | `JWT_ACCESS_SECRET` | a new random value, never the local one: `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
    | `WEB_APP_URL` | the web app's `https://` address (reset links point there; the API won't start without https) |
    | `TRUST_PROXY` | `true` |
@@ -49,7 +53,7 @@ Production builds apply new migrations first (`npm run db:deploy`), so a deploy 
 3. Create the first admin login once, from this folder, with Neon's **unpooled** address (PowerShell):
 
    ```powershell
-   $env:DATABASE_URL = "<DATABASE_URL_UNPOOLED from Vercel>"
+   $env:DATABASE_URL = "<DATABASE_URL_UNPOOLED from .env.neon>"
    $env:NODE_ENV = "production"
    $env:SEED_ADMIN_EMAIL = "you@example.com"
    $env:SEED_ADMIN_PASSWORD = "<a strong password>"

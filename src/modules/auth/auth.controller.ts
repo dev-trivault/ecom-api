@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { RateLimit } from '../../common/rate-limit/rate-limit.js';
 import type { Request, Response } from 'express';
 import type { Env } from '../../config/env.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
@@ -11,7 +11,7 @@ import { clientMeta, type IssuedTokens } from '../../common/auth/tokens.js';
 import { AuthService } from './auth.service.js';
 import { ChangePasswordDto, ForgotPasswordDto, LoginDto, RefreshDto, ResetPasswordDto } from './dto/auth.dto.js';
 
-const AUTH_THROTTLE = { default: { limit: 10, ttl: 60_000 } };
+const AUTH_RATE_LIMIT = 10;
 
 @ApiTags('Auth')
 @Controller({ path: 'auth', version: '1' })
@@ -29,7 +29,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle(AUTH_THROTTLE)
+  @RateLimit(AUTH_RATE_LIMIT)
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -42,7 +42,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @RateLimit(30)
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get a new access token using the refresh token (cookie or body)' })
@@ -103,7 +103,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @RateLimit(5)
   @Post('forgot-password')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Email a link to choose a new password. Same reply whether or not the email is the login.' })
@@ -112,7 +112,7 @@ export class AuthController {
   }
 
   @Public()
-  @Throttle(AUTH_THROTTLE)
+  @RateLimit(AUTH_RATE_LIMIT)
   @Post('reset-password')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Set a new password with the token from the email link. Logs out every device.' })

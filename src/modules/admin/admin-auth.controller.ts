@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { RateLimit } from '../../common/rate-limit/rate-limit.js';
 import type { Request, Response } from 'express';
 import type { Env } from '../../config/env.js';
 import type { AuthAdmin } from '../../common/auth/auth-user.js';
@@ -21,7 +21,7 @@ export class AdminAuthController {
   ) {}
 
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @RateLimit(10)
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Log in to the admin panel' })
@@ -37,13 +37,16 @@ export class AdminAuthController {
   }
 
   @Public()
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @RateLimit(30)
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get a new admin access token using the refresh token (cookie or body)' })
   async refresh(@Body() dto: RefreshDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     try {
-      const tokens = await this.auth.refresh(dto.refreshToken ?? readCookie(req, ADMIN_COOKIES.refresh), clientMeta(req));
+      const tokens = await this.auth.refresh(
+        dto.refreshToken ?? readCookie(req, ADMIN_COOKIES.refresh),
+        clientMeta(req),
+      );
       this.setCookies(res, tokens);
       return {
         accessToken: tokens.accessToken,
