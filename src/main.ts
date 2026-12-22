@@ -24,4 +24,5 @@ async function bootstrap() {
   Logger.log(`API ready on http://localhost:${port}/api  (docs: http://localhost:${port}/docs)`, 'Bootstrap');
 }
 
-await bootstrap();
+// Not awaited: Vercel captures listen() and waits for this file to finish loading, so a top-level await deadlocks.
+void bootstrap();
